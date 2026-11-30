@@ -9,6 +9,7 @@ new Env('网易云游戏签到');
 
 const axios = require("axios");
 const SCRIPT_NAME = "网易云游戏";
+const { notify_result } = require("./notify.js");
 const { getConfig } = (() => {
     const fs = require("fs");
     const path = require("path");
@@ -90,7 +91,12 @@ async function cg163() {
         console.log("cookie失效,请重新抓取cookies...");
         success = false;
     }
+    await notify_result(SCRIPT_NAME, success, success ? "签到完成" : "存在失败项，请查看日志");
     if (!success) { process.exit(1); }
 }
 
-cg163();
+cg163().catch(async err => {
+    console.log("未捕获错误:", err.message);
+    await notify_result(SCRIPT_NAME, false, `未捕获错误: ${err.message}`);
+    process.exit(1);
+});

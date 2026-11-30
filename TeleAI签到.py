@@ -25,6 +25,13 @@ from requests.packages.urllib3.exceptions import InsecureRequestWarning
 
 requests.packages.urllib3.disable_warnings(InsecureRequestWarning)
 
+try:
+    from notify import notify_result
+except ImportError:
+    def notify_result(*args, **kwargs):
+        print("[通知] 未找到 notify.py，跳过推送")
+        return 0
+
 # 随机延迟 1~30 分钟
 import random
 _delay = random.randint(60, 1800)
@@ -169,12 +176,19 @@ if __name__ == '__main__':
     if not token:
         print("未配置 ONESIGN_TELEAI_TOKEN 变量")
         print("抓包获取方式：TeleAI → 福利社页面 → 复制请求头中的 X-Token 值")
+        notify_result(SCRIPT_NAME, False, "未配置 ONESIGN_TELEAI_TOKEN")
         sys.exit(1)
     tokens = token.replace('&', '#').split('#')
     tokens = [t for t in tokens if t.strip()]
     print(f"共获取到{len(tokens)}个账号")
-    for idx, info in enumerate(tokens):
-        RUN(info, idx).main()
+    try:
+        for idx, info in enumerate(tokens):
+            RUN(info, idx).main()
+    except Exception as e:
+        success = False
+        print(f"执行异常: {e}")
     if not success:
         print(f'【{SCRIPT_NAME}】：签到失败')
+        notify_result(SCRIPT_NAME, False, "签到失败，请查看日志")
         sys.exit(1)
+    notify_result(SCRIPT_NAME, True, "签到完成")

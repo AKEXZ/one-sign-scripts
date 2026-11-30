@@ -17,6 +17,7 @@ const axios = require("axios");
 const crypto = require("crypto");
 const fs = require("fs");
 const path = require("path");
+const { notify_result } = require("./notify.js");
 
 const SCRIPT_NAME = "AndNode";
 const BASE = "https://cloud.andnode.com";
@@ -522,6 +523,7 @@ async function andnode() {
     if (emails.length) {
         if (!passwords.length) {
             console.log(`【${SCRIPT_NAME}】：已配置 ONESIGN_ANDNODE_EMAIL，但缺少 ONESIGN_ANDNODE_PASSWORD`);
+            await notify_result(SCRIPT_NAME, false, "缺少 ONESIGN_ANDNODE_PASSWORD");
             process.exit(1);
         }
         for (let i = 0; i < emails.length; i++) {
@@ -532,6 +534,7 @@ async function andnode() {
         for (const c of cookies) accounts.push({ email: "", password: "", cookie: c });
     } else {
         console.log(`【${SCRIPT_NAME}】：未配置 ONESIGN_ANDNODE_EMAIL / ONESIGN_ANDNODE_PASSWORD 变量`);
+        await notify_result(SCRIPT_NAME, false, "未配置账号变量");
         process.exit(1);
     }
 
@@ -606,7 +609,12 @@ async function andnode() {
     }
 
     console.log(`【${SCRIPT_NAME}】：签到流程结束${success ? "" : "（存在失败项）"}`);
+    await notify_result(SCRIPT_NAME, success, success ? "签到完成" : "存在失败项，请查看日志");
     if (!success) process.exit(1);
 }
 
-andnode();
+andnode().catch(async err => {
+    console.log("未捕获错误:", err.message);
+    await notify_result(SCRIPT_NAME, false, `未捕获错误: ${err.message}`);
+    process.exit(1);
+});

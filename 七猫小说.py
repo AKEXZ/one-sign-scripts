@@ -15,6 +15,8 @@ import time
 import random
 import requests
 
+from notify import notify_result
+
 SCRIPT_NAME = "七猫小说"
 success = True
 
@@ -295,9 +297,16 @@ def main():
 
             time.sleep(random.randint(2, 5))
 
+    notify_result(SCRIPT_NAME, success)
     if not success:
+        print(f'【{SCRIPT_NAME}】：签到失败')
         sys.exit(1)
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except Exception as e:
+        print(f"执行异常: {e}")
+        notify_result(SCRIPT_NAME, False, f"执行异常: {e}")
+        sys.exit(1)

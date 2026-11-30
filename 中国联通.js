@@ -39,6 +39,15 @@ const deviceId = getConfig("unicom.deviceId", "ONESIGN_UNICOM_DEVICEID");
 const appId = getConfig("unicom.appId", "ONESIGN_UNICOM_APPID");
 const sessionCookie = getConfig("unicom.cookie", "ONESIGN_UNICOM_COOKIE");
 
+const { notify_result } = (() => {
+    try {
+        const mod = require("./notify.js");
+        return { notify_result: mod.notify_result };
+    } catch (e) {
+        return { notify_result: () => { console.log("[通知] 未找到 notify.js，跳过推送"); return 0; } };
+    }
+})();
+
 const nativeUa = "Dalvik/2.1.0 (Linux; U; Android 15; RMX5062 Build/UKQ1.231108.001);unicom{version:android@12.1500};ltst;";
 
 const webviewUa = "Mozilla/5.0 (Linux; Android 15; RMX5062 Build/UKQ1.231108.001; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/150.0.7871.181 Mobile Safari/537.36; unicom{version:android@12.1500,desmobile:0};devicetype{deviceBrand:realme,deviceModel:RMX5062};OSVersion/15;ltst;";
@@ -212,7 +221,7 @@ async function processTasks() {
     if (pendingTasks.length === 0) {
         console.log("所有任务已完成");
         console.log("【中国联通】：任务处理完成");
-        return;
+        return true;
     }
 
     const skipTaskTypes = ["8"];
@@ -228,7 +237,7 @@ async function processTasks() {
     if (actionable.length === 0) {
         console.log("无可自动完成的任务");
         console.log("【中国联通】：任务处理完成");
-        return;
+        return true;
     }
 
     let doneCount = 0;
@@ -242,6 +251,7 @@ async function processTasks() {
     }
     console.log(`任务处理完成: ${doneCount}/${actionable.length} 个成功`);
     console.log("【中国联通】：任务处理完成");
+    return doneCount > 0;
 }
 
 async function unicom() {
@@ -253,27 +263,45 @@ async function unicom() {
     console.log(`【中国联通】随机延迟 ${Math.round(__delay / 60)} 分钟`);
     await new Promise(r => setTimeout(r, __delay * 1000));
 
-    const loginOk = await onlineLogin();
-    if (!loginOk) {
-        console.log("【中国联通】：登录失败，请检查cookie");
+    if (!sessionCookie) {
+        console.log("【中国联通】：未配置 ONESIGN_UNICOM_COOKIE");
         success = false;
     } else {
-        const signOk = await signboard();
-        if (!signOk) {
-            console.log("【中国联通】：签到失败");
+        const loginOk = await onlineLogin();
+        if (!loginOk) {
+            console.log("【中国联通】：登录失败，请检查cookie");
             success = false;
         } else {
-            const points = await getIntegral();
-            if (points !== null) {
-                console.log(`当前积分: ${points}`);
+            const signOk = await signboard();
+            if (!signOk) {
+                console.log("【中国联通】：签到失败");
+                success = false;
+            } else {
+                const points = await getIntegral();
+                if (points !== null) {
+                    console.log(`当前积分: ${points}`);
+                }
+                console.log("【中国联通】：签到完成");
             }
-            console.log("【中国联通】：签到完成");
-        }
-        if (success) {
-            await processTasks();
+            if (success) {
+                const tasksOk = await processTasks();
+                if (!tasksOk) {
+                    console.log("【中国联通】：任务处理存在失败");
+                    success = false;
+                }
+            }
         }
     }
-    if (!success) { process.exit(1); }
+    if (!success) {
+        console.log("【中国联通】：执行结束，退出码 1");
+        await notify_result(SCRIPT_NAME, false, "签到或任务执行失败，请查看日志");
+        process.exit(1);
+    }
+    await notify_result(SCRIPT_NAME, true, "签到完成");
 }
 
-unicom();
+unicom().catch(async (err) => {
+    console.log("未捕获错误:", err && err.message);
+    await notify_result(SCRIPT_NAME, false, `未捕获错误: ${err && err.message}`);
+    process.exit(1);
+});

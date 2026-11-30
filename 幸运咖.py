@@ -24,6 +24,10 @@ from requests.packages.urllib3.exceptions import InsecureRequestWarning
 
 requests.packages.urllib3.disable_warnings(InsecureRequestWarning)
 
+from notify import notify_result
+
+SCRIPT_NAME = "幸运咖"
+
 # 随机延迟 1~30 分钟
 import random
 _delay = random.randint(60, 1800)
@@ -217,6 +221,7 @@ def main():
         Log("❌ 未设置环境变量 ONESIGN_XYK_TOKEN，请设置后重试")
         Log("   变量值为抓包中任意请求的 Access-Token 头，多账号用 # 分隔")
         SUCCESS = False
+        notify_result(SCRIPT_NAME, False, "未配置 ONESIGN_XYK_TOKEN")
         sys.exit(1)
 
     tokens = token_raw.split('#')
@@ -233,9 +238,15 @@ def main():
             Log(f"❌ 账号{i+1}异常: {e}")
             SUCCESS = False
 
+    notify_result(SCRIPT_NAME, SUCCESS)
     if not SUCCESS:
         sys.exit(1)
 
 
 if __name__ == '__main__':
-    main()
+    try:
+        main()
+    except Exception as e:
+        Log(f"❌ 执行异常: {e}")
+        notify_result(SCRIPT_NAME, False, f"执行异常: {e}")
+        sys.exit(1)

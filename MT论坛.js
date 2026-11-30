@@ -9,6 +9,7 @@ new Env('MT论坛签到');
 
 const { spawn } = require("child_process");
 const SCRIPT_NAME = "MT论坛";
+const { notify_result } = require("./notify.js");
 const { getConfig } = (() => {
     const fs = require("fs");
     const path = require("path");
@@ -69,6 +70,7 @@ async function mt() {
 
     if (!cookie) {
         console.log("未配置 ONESIGN_MT_COOKIE 变量或 config.yml 中 mt.cookie");
+        await notify_result(SCRIPT_NAME, false, "未配置 ONESIGN_MT_COOKIE");
         process.exit(1);
     }
     try {
@@ -103,7 +105,12 @@ async function mt() {
         console.log("请求出错:", err.message);
         success = false;
     }
+    await notify_result(SCRIPT_NAME, success, success ? "签到完成" : "存在失败项，请查看日志");
     if (!success) { process.exit(1); }
 }
 
-mt().catch(async err => { console.log("未捕获错误:", err.message); process.exit(1); });
+mt().catch(async err => {
+    console.log("未捕获错误:", err.message);
+    await notify_result(SCRIPT_NAME, false, `未捕获错误: ${err.message}`);
+    process.exit(1);
+});

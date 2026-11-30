@@ -8,6 +8,7 @@
 
 const axios = require("axios");
 const SCRIPT_NAME = "捷停车";
+const { notify_result } = require("./notify.js");
 const { getConfig } = (() => {
     const fs = require("fs");
     const path = require("path");
@@ -139,7 +140,12 @@ async function jtc() {
         }
     }
 
+    await notify_result(SCRIPT_NAME, success, success ? "签到完成" : "存在失败项，请查看日志");
     if (!success) { process.exit(1); }
 }
 
-jtc();
+jtc().catch(async err => {
+    console.log("未捕获错误:", err.message);
+    await notify_result(SCRIPT_NAME, false, `未捕获错误: ${err.message}`);
+    process.exit(1);
+});

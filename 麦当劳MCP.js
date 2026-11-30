@@ -9,6 +9,7 @@ new Env('麦当劳领券');
 
 const axios = require("axios");
 const SCRIPT_NAME = "麦当劳";
+const { notify_result } = require("./notify.js");
 const { getConfig } = (() => {
     const fs = require("fs");
     const path = require("path");
@@ -241,7 +242,12 @@ async function mcdonald() {
         success = false;
     }
 
+    await notify_result(SCRIPT_NAME, success, success ? "领券完成" : "存在失败项，请查看日志");
     if (!success) { process.exit(1); }
 }
 
-mcdonald();
+mcdonald().catch(async err => {
+    console.log("未捕获错误:", err.message);
+    await notify_result(SCRIPT_NAME, false, `未捕获错误: ${err.message}`);
+    process.exit(1);
+});

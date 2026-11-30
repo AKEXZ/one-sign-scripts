@@ -413,17 +413,26 @@ class RUN:
 
 
 if __name__ == '__main__':
+    import os as _os, sys as _sys
+    _sys.path.insert(0, _os.path.dirname(_os.path.dirname(_os.path.abspath(__file__))))
+    from notify import notify_result
     token = os.environ.get('ONESIGN_VMTDD_TOKEN', '')
     if not token:
         print("未配置 ONESIGN_VMTDD_TOKEN 变量")
+        notify_result(SCRIPT_NAME, False, "未配置 ONESIGN_VMTDD_TOKEN")
         sys.exit(1)
 
     tokens = token.split('#')
     tokens = [t for t in tokens if t]
-    print(f"共获取到{tokens}个账号")
+    print(f"共获取到{len(tokens)}个账号")
 
-    for idx, info in enumerate(tokens):
-        RUN(info, idx).main()
+    try:
+        for idx, info in enumerate(tokens):
+            RUN(info, idx).main()
+    except Exception as e:
+        success = False
+        print(f"执行异常: {e}")
 
+    notify_result(SCRIPT_NAME, success)
     if not success:
         sys.exit(1)

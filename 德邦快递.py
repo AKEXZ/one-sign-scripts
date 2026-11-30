@@ -275,10 +275,12 @@ class RUN:
 
 
 if __name__ == '__main__':
+    from notify import notify_result
     token = os.environ.get('ONESIGN_DBKD_TOKEN', '')
     if not token:
         print("未配置 ONESIGN_DBKD_TOKEN 变量")
         print("抓包获取: 德邦快递小程序 → 授权登录 → 复制 Cookie 中的 ECO_TOKEN 值")
+        notify_result(SCRIPT_NAME, False, "未配置 ONESIGN_DBKD_TOKEN")
         sys.exit(1)
     tokens = token.split('#')
     tokens = [t for t in tokens if t]
@@ -288,15 +290,21 @@ if __name__ == '__main__':
 
     success = True
     all_crm = []
-    for idx, info in enumerate(tokens):
-        saved_crm = saved_crm_list[idx] if idx < len(saved_crm_list) else None
-        runner = RUN(info, idx, saved_crm=saved_crm)
-        run_result = runner.main()
-        if not run_result:
-            success = False
-        all_crm.append(runner.get_crm_for_save())
+    try:
+        for idx, info in enumerate(tokens):
+            saved_crm = saved_crm_list[idx] if idx < len(saved_crm_list) else None
+            runner = RUN(info, idx, saved_crm=saved_crm)
+            run_result = runner.main()
+            if not run_result:
+                success = False
+            all_crm.append(runner.get_crm_for_save())
+    except Exception as e:
+        success = False
+        print(f"执行异常: {e}")
 
     save_crm_tokens(all_crm)
 
+    notify_result(SCRIPT_NAME, success)
     if not success:
+        print(f'【{SCRIPT_NAME}】：签到失败')
         sys.exit(1)

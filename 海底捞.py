@@ -175,17 +175,24 @@ class RUN:
 
 
 if __name__ == '__main__':
+    from notify import notify_result
     token = os.environ.get('ONESIGN_HDL_TOKEN', '')
     if not token:
         print("未配置 ONESIGN_HDL_TOKEN 变量")
         print("抓包获取方式：海底捞小程序 → 我的 → 每日签到 → 找请求头带 _HAIDILAO_APP_TOKEN 的 URL")
         print("复制 _HAIDILAO_APP_TOKEN 的值（格式：TOKEN_APP_xxx），填入 ONESIGN_HDL_TOKEN 变量")
+        notify_result(SCRIPT_NAME, False, "未配置 ONESIGN_HDL_TOKEN")
         sys.exit(1)
     tokens = token.replace('&', '#').split('#')
     tokens = [t for t in tokens if t.strip()]
     print(f"共获取到{len(tokens)}个账号")
-    for idx, info in enumerate(tokens):
-        RUN(info, idx).main()
+    try:
+        for idx, info in enumerate(tokens):
+            RUN(info, idx).main()
+    except Exception as e:
+        success = False
+        print(f"执行异常: {e}")
+    notify_result(SCRIPT_NAME, success)
     if not success:
         print(f'【{SCRIPT_NAME}】：签到失败')
         sys.exit(1)

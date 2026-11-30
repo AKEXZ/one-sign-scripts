@@ -6,12 +6,17 @@
  *       ONESIGN_ANDNODE_LOTTERY（可选，抽奖次数，每次消耗 1 积分，默认 0 关闭）
  *       ONESIGN_ANDNODE_COOKIE（可选备用：不填账号密码时，可用浏览器 Cookie 整段登录）
  *
+ * 登录态缓存：账号密码登录成功后将 Cookie 写入脚本同目录 .andnode_cookie.json，
+ * 后续运行优先复用；仅当校验发现 Cookie 已失效时才重新登录，避免每次都登录。
+ *
  * cron: 10 9 * * *
  * new Env('AndNode签到');
  */
 
 const axios = require("axios");
 const crypto = require("crypto");
+const fs = require("fs");
+const path = require("path");
 
 const SCRIPT_NAME = "AndNode";
 const BASE = "https://cloud.andnode.com";
@@ -21,17 +26,24 @@ const URL_INDEX = BASE + "/addons?_plugin=8&_controller=index&_action=index";
 const URL_SIGN = BASE + "/addons?_plugin=8&_controller=index&_action=sign";
 const URL_REDPACKET_PAGE = BASE + "/addons?_plugin=8&_controller=redpacket&_action=index";
 const URL_REDPACKET_CLAIM = BASE + "/addons?_plugin=8&_controller=redpacket&_action=claim";
+const URL_LOTTERY_PAGE = BASE + "/addons?_plugin=8&_controller=lottery&_action=index";
 const URL_LOTTERY_DRAW = BASE + "/addons?_plugin=8&_controller=lottery&_action=draw";
 const UA =
     "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+const ACCEPT_HTML = "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8";
 
 // 站点前端密码加密：AES-128-CBC / PKCS7，输出 Base64
 const AES_KEY = "idcsmart.finance";
 const AES_IV = "9311019310287172";
 
+// 站点写操作需先取页面票据（data-mk-ticket），且服务端校验停留时间，模拟人工点击间隔
+const INTERACTION_DELAY_MIN = 2000;
+const INTERACTION_DELAY_MAX = 3500;
+
+// Cookie 登录态缓存文件（与脚本同目录，权限 600）
+const CACHE_FILE = path.join(__dirname, ".andnode_cookie.json");
+
 const { getConfig } = (() => {
-    const fs = require("fs");
-    const path = require("path");
     function getConfig(key, envName) {
         if (process.env[envName]) return process.env[envName];
         try {
@@ -76,6 +88,54 @@ function splitCookies(raw) {
         .filter(Boolean);
 }
 
+function readCookieCache() {
+    try {
+        if (!fs.existsSync(CACHE_FILE)) return {};
+        const raw = fs.readFileSync(CACHE_FILE, "utf8");
+        const obj = JSON.parse(raw);
+        return obj && typeof obj === "object" ? obj : {};
+    } catch (e) {
+        console.log(`【${SCRIPT_NAME}】：Cookie 缓存读取失败（${e.message}），本次将重新登录`);
+        return {};
+    }
+}
+
+function saveCookieCache(cache) {
+    try {
+        fs.writeFileSync(CACHE_FILE, JSON.stringify(cache, null, 2), { mode: 0o600 });
+        try {
+            fs.chmodSync(CACHE_FILE, 0o600);
+        } catch (e) {}
+    } catch (e) {
+        console.log(`【${SCRIPT_NAME}】：Cookie 缓存写入失败（${e.message}），本次仅在内存中使用`);
+    }
+}
+
+function storeCookie(cache, email, jar) {
+    if (!email) return;
+    const cookie = jar.header();
+    if (!cookie) return;
+    cache[email] = { cookie: cookie, saved_at: Date.now() };
+    saveCookieCache(cache);
+}
+
+function dropCookie(cache, email) {
+    if (!email || !cache[email]) return;
+    delete cache[email];
+    saveCookieCache(cache);
+}
+
+function formatAge(ts) {
+    if (!ts) return "未知时间";
+    const diff = Date.now() - Number(ts);
+    if (!Number.isFinite(diff) || diff < 0) return "未知时间";
+    const min = Math.floor(diff / 60000);
+    if (min < 60) return `${Math.max(min, 0)} 分钟前`;
+    const hour = Math.floor(min / 60);
+    if (hour < 24) return `${hour} 小时前`;
+    return `${Math.floor(hour / 24)} 天前`;
+}
+
 function maskAccount(email) {
     const s = String(email || "");
     const at = s.indexOf("@");
@@ -95,6 +155,20 @@ function encryptPassword(password) {
 class CookieJar {
     constructor() {
         this.cookies = new Map();
+    }
+
+    static fromHeader(text) {
+        const jar = new CookieJar();
+        String(text || "")
+            .split(";")
+            .forEach(part => {
+                const idx = part.indexOf("=");
+                if (idx <= 0) return;
+                const name = part.slice(0, idx).trim();
+                const value = part.slice(idx + 1).trim();
+                if (name) jar.cookies.set(name, value);
+            });
+        return jar;
     }
 
     apply(headers) {
@@ -129,25 +203,42 @@ class CookieJar {
     }
 }
 
-function headers(cookie, extra) {
-    return Object.assign(
-        {
-            "User-Agent": UA,
-            "Accept-Language": "zh-CN,zh;q=0.9",
-            Referer: URL_INDEX,
-            "X-Requested-With": "XMLHttpRequest",
-            Cookie: cookie
-        },
-        extra || {}
+// axios 新版不接受 header 值为 undefined，置空即视为移除该请求头
+function cleanHeaders(headers) {
+    const out = Object.assign({}, headers || {});
+    for (const k of Object.keys(out)) {
+        if (out[k] === undefined || out[k] === null) delete out[k];
+    }
+    return out;
+}
+
+function baseHeaders(extra) {
+    return cleanHeaders(
+        Object.assign(
+            {
+                "User-Agent": UA,
+                "Accept-Language": "zh-CN,zh;q=0.9"
+            },
+            extra || {}
+        )
     );
 }
 
-async function httpRequest(options) {
+async function httpRequest(options, jar) {
+    const opts = Object.assign({}, options);
+    opts.headers = cleanHeaders(options.headers);
+    if (jar) {
+        const cookie = jar.header();
+        if (cookie) opts.headers.Cookie = cookie;
+        else delete opts.headers.Cookie;
+    }
     try {
-        const response = await axios(options);
+        const response = await axios(opts);
+        if (jar) jar.apply(response.headers);
         return { status: response.status, data: response.data, headers: response.headers };
     } catch (e) {
         if (e.response) {
+            if (jar) jar.apply(e.response.headers);
             return { status: e.response.status, data: e.response.data, headers: e.response.headers };
         }
         return { status: 0, data: null, headers: null, error: e.message };
@@ -156,6 +247,10 @@ async function httpRequest(options) {
 
 function sleep(ms) {
     return new Promise(r => setTimeout(r, ms));
+}
+
+function interactionDelay() {
+    return INTERACTION_DELAY_MIN + Math.floor(Math.random() * (INTERACTION_DELAY_MAX - INTERACTION_DELAY_MIN));
 }
 
 // 站点接口统一返回 { status: 200, msg: "", data: {} }，axios 一般已解析成对象
@@ -176,30 +271,50 @@ function extractLoginError(html) {
     return "";
 }
 
-// 账号密码登录，返回可用 Cookie
+// 取页面写操作票据：页面根节点 data-mk-ticket，POST 时作为 _t 参数提交
+async function fetchPage(jar, url) {
+    const res = await httpRequest(
+        {
+            method: "GET",
+            url: url,
+            headers: baseHeaders({ Accept: ACCEPT_HTML, Referer: url }),
+            timeout: 20000,
+            maxRedirects: 5,
+            responseType: "text",
+            transformResponse: [d => d],
+            validateStatus: () => true
+        },
+        jar
+    );
+    if (res.status !== 200 || typeof res.data !== "string") {
+        return { ok: false, reason: `页面获取失败（${res.status}${res.error ? "，" + res.error : ""}）` };
+    }
+    const ticketMatch =
+        res.data.match(/data-mk-ticket="([^"]+)"/) || res.data.match(/data-mk-ticket='([^']+)'/);
+    return { ok: true, html: res.data, ticket: ticketMatch ? ticketMatch[1] : "" };
+}
+
+// 账号密码登录，成功后写入 jar
 async function loginByEmail(email, password) {
     const jar = new CookieJar();
 
-    const page = await httpRequest({
-        method: "GET",
-        url: URL_LOGIN,
-        headers: {
-            "User-Agent": UA,
-            Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-            "Accept-Language": "zh-CN,zh;q=0.9",
-            "Cache-Control": "no-cache"
+    const page = await httpRequest(
+        {
+            method: "GET",
+            url: URL_LOGIN,
+            headers: baseHeaders({ Accept: ACCEPT_HTML, "Cache-Control": "no-cache" }),
+            timeout: 20000,
+            maxRedirects: 5,
+            responseType: "text",
+            transformResponse: [d => d],
+            validateStatus: () => true
         },
-        timeout: 20000,
-        maxRedirects: 5,
-        responseType: "text",
-        transformResponse: [d => d],
-        validateStatus: () => true
-    });
+        jar
+    );
 
     if (page.status !== 200 || typeof page.data !== "string") {
         return { ok: false, reason: `登录页获取失败（${page.status}${page.error ? "，" + page.error : ""}）` };
     }
-    jar.apply(page.headers);
 
     const tokenMatch = page.data.match(/name="token"[^>]*value="([^"]+)"/);
     if (!tokenMatch) {
@@ -211,27 +326,26 @@ async function loginByEmail(email, password) {
     form.append("email", String(email));
     form.append("password", encryptPassword(password));
 
-    const res = await httpRequest({
-        method: "POST",
-        url: URL_LOGIN_EMAIL,
-        headers: {
-            "User-Agent": UA,
-            Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-            "Accept-Language": "zh-CN,zh;q=0.9",
-            "Content-Type": "application/x-www-form-urlencoded",
-            Origin: BASE,
-            Referer: URL_LOGIN,
-            Cookie: jar.header()
+    const res = await httpRequest(
+        {
+            method: "POST",
+            url: URL_LOGIN_EMAIL,
+            headers: baseHeaders({
+                Accept: ACCEPT_HTML,
+                "Content-Type": "application/x-www-form-urlencoded",
+                Origin: BASE,
+                Referer: URL_LOGIN
+            }),
+            data: form.toString(),
+            timeout: 20000,
+            maxRedirects: 0,
+            responseType: "text",
+            transformResponse: [d => d],
+            validateStatus: () => true
         },
-        data: form.toString(),
-        timeout: 20000,
-        maxRedirects: 0,
-        responseType: "text",
-        transformResponse: [d => d],
-        validateStatus: () => true
-    });
+        jar
+    );
 
-    jar.apply(res.headers);
     if (res.status === 0) {
         return { ok: false, reason: `登录请求失败（${res.error || "网络异常"}）` };
     }
@@ -249,86 +363,81 @@ async function loginByEmail(email, password) {
     }
 
     jar.del("login_error_log");
-    const cookie = jar.header();
-    if (!cookie) {
+    if (!jar.header()) {
         return { ok: false, reason: "登录后未取得 Cookie" };
     }
-    return { ok: true, cookie };
+    return { ok: true, jar };
 }
 
-// 通过「我的积分」页面判断登录态是否有效
-async function checkLogin(cookie) {
-    const res = await httpRequest({
-        method: "GET",
-        url: URL_INDEX,
-        headers: headers(cookie, {
-            Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-            "X-Requested-With": undefined
-        }),
-        timeout: 20000,
-        maxRedirects: 5,
-        responseType: "text",
-        transformResponse: [d => d]
-    });
-    if (res.status !== 200 || typeof res.data !== "string") {
-        return { ok: false, reason: `我的积分页面返回异常（${res.status}${res.error ? "，" + res.error : ""}）` };
+// 通过「我的积分」页面校验登录态，同时取该页票据供签到使用
+async function checkLogin(jar) {
+    const page = await fetchPage(jar, URL_INDEX);
+    if (!page.ok) {
+        return { ok: false, reason: page.reason };
     }
-    if (res.data.indexOf("我的积分") === -1) {
+    if (page.html.indexOf("我的积分") === -1) {
         return { ok: false, reason: "未识别到「我的积分」页面，登录态可能已失效" };
     }
-    return { ok: true };
+    if (!page.ticket) {
+        return { ok: false, reason: "页面未找到写操作票据（data-mk-ticket），站点可能已改版" };
+    }
+    return { ok: true, ticket: page.ticket };
 }
 
-async function doSign(cookie) {
-    const res = await httpRequest({
-        method: "POST",
-        url: URL_SIGN,
-        headers: headers(cookie, { "Content-Type": "application/x-www-form-urlencoded" }),
-        timeout: 20000,
-        responseType: "text",
-        transformResponse: [d => d]
-    });
+// 带票据的写操作 POST
+async function mkPost(jar, url, referer, ticket) {
+    const form = new URLSearchParams();
+    form.append("_t", ticket);
+    form.append("_h", "1");
+    const res = await httpRequest(
+        {
+            method: "POST",
+            url: url,
+            headers: baseHeaders({
+                Accept: "*/*",
+                "Content-Type": "application/x-www-form-urlencoded",
+                Origin: BASE,
+                Referer: referer,
+                "X-Requested-With": "XMLHttpRequest"
+            }),
+            data: form.toString(),
+            timeout: 20000,
+            responseType: "text",
+            transformResponse: [d => d],
+            validateStatus: () => true
+        },
+        jar
+    );
     return { status: res.status, body: parseJson(res.data), raw: res.data };
 }
 
-async function doClaim(cookie) {
-    const res = await httpRequest({
-        method: "POST",
-        url: URL_REDPACKET_CLAIM,
-        headers: headers(cookie, {
-            "Content-Type": "application/x-www-form-urlencoded",
-            Referer: URL_REDPACKET_PAGE
-        }),
-        timeout: 20000,
-        responseType: "text",
-        transformResponse: [d => d]
-    });
-    return { status: res.status, body: parseJson(res.data), raw: res.data };
+// 取票据 → 模拟停留 → POST，保证每次写操作都使用新签发的票据
+async function doWrite(jar, pageUrl, apiUrl) {
+    const page = await fetchPage(jar, pageUrl);
+    if (!page.ok || !page.ticket) {
+        return { status: 0, body: null, raw: page.reason || "未取到写操作票据" };
+    }
+    await sleep(interactionDelay());
+    return mkPost(jar, apiUrl, pageUrl, page.ticket);
 }
 
-async function doDraw(cookie) {
-    const res = await httpRequest({
-        method: "POST",
-        url: URL_LOTTERY_DRAW,
-        headers: headers(cookie, { "Content-Type": "application/x-www-form-urlencoded" }),
-        timeout: 20000,
-        responseType: "text",
-        transformResponse: [d => d]
-    });
-    return { status: res.status, body: parseJson(res.data), raw: res.data };
+function pickMsg(r, fallback) {
+    const msg = (r.body && r.body.msg) || (typeof r.raw === "string" ? r.raw.slice(0, 120) : "");
+    return msg || fallback || "未知原因";
 }
 
-async function runAccount(cookie, tag, opts) {
+async function runAccount(jar, tag, opts, login) {
     let success = true;
 
-    const login = await checkLogin(cookie);
+    if (!login) login = await checkLogin(jar);
     if (!login.ok) {
         console.log(`${tag}登录状态异常：${login.reason}`);
         return false;
     }
 
-    // 每日签到
-    const sign = await doSign(cookie);
+    // 每日签到（复用首页票据）
+    await sleep(interactionDelay());
+    const sign = await mkPost(jar, URL_SIGN, URL_INDEX, login.ticket);
     const signBody = sign.body;
     if (signBody && signBody.status === 200 && signBody.data) {
         const d = signBody.data;
@@ -337,11 +446,11 @@ async function runAccount(cookie, tag, opts) {
                 `累计 ${d.total} 积分（${d.level_name}，距 ${d.level_next} 还差 ${d.level_need} 分）`
         );
     } else {
-        const msg = (signBody && signBody.msg) || (typeof sign.raw === "string" ? sign.raw.slice(0, 120) : "");
+        const msg = pickMsg(sign);
         if (/已签到|已经签到|重复签到/.test(msg)) {
             console.log(`${tag}今日已签到（${msg}）`);
         } else {
-            console.log(`${tag}签到失败：${msg || "未知原因"}`);
+            console.log(`${tag}签到失败：${msg}`);
             success = false;
         }
     }
@@ -349,30 +458,16 @@ async function runAccount(cookie, tag, opts) {
 
     // 日常红包
     if (opts.redpacket > 0) {
-        await httpRequest({
-            method: "GET",
-            url: URL_REDPACKET_PAGE,
-            headers: headers(cookie, {
-                Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-                "X-Requested-With": undefined
-            }),
-            timeout: 20000,
-            maxRedirects: 5,
-            responseType: "text",
-            transformResponse: [d => d]
-        });
-        await sleep(1000);
-
         let got = 0;
         for (let i = 0; i < opts.redpacket; i++) {
-            const r = await doClaim(cookie);
+            const r = await doWrite(jar, URL_REDPACKET_PAGE, URL_REDPACKET_CLAIM);
             const body = r.body;
             if (!body || body.status !== 200 || !body.data) {
-                const msg = (body && body.msg) || (typeof r.raw === "string" ? r.raw.slice(0, 120) : "");
+                const msg = pickMsg(r);
                 if (/抢完|领完|上限|次数/.test(msg)) {
                     console.log(`${tag}红包结束：${msg}`);
                 } else {
-                    console.log(`${tag}领红包失败：${msg || "未知原因"}`);
+                    console.log(`${tag}领红包失败：${msg}`);
                     success = false;
                 }
                 break;
@@ -386,24 +481,21 @@ async function runAccount(cookie, tag, opts) {
                     console.log(`${tag}领红包成功：+${d.points || 0} 积分（今日第 ${d.today} 个）`);
                 }
             } else {
-                console.log(`${tag}未领到红包：${d.state || ""}，今日已领 ${d.today || 0} 个`);
-                break;
+                console.log(`${tag}第 ${i + 1} 次未领到红包：${d.state || ""}，今日已领 ${d.today || 0} 个`);
             }
             await sleep(1200 + Math.floor(Math.random() * 800));
         }
-        if (got === 0 && opts.redpacket > 0) {
-            console.log(`${tag}本次未领到红包`);
-        }
+        console.log(`${tag}红包汇总：尝试 ${opts.redpacket} 次，领到 ${got} 个`);
     }
 
     // 幸运抽奖（消耗积分，默认关闭）
     if (opts.lottery > 0) {
         for (let i = 0; i < opts.lottery; i++) {
-            const r = await doDraw(cookie);
+            const r = await doWrite(jar, URL_LOTTERY_PAGE, URL_LOTTERY_DRAW);
             const body = r.body;
             if (!body || body.status !== 200 || !body.data) {
-                const msg = (body && body.msg) || (typeof r.raw === "string" ? r.raw.slice(0, 120) : "");
-                console.log(`${tag}抽奖结束：${msg || "未知原因"}`);
+                const msg = pickMsg(r);
+                console.log(`${tag}抽奖结束：${msg}`);
                 if (/积分不足/.test(msg)) break;
                 success = false;
                 break;
@@ -450,6 +542,8 @@ async function andnode() {
     if (opts.redpacket < 0) opts.redpacket = 0;
     if (opts.lottery < 0) opts.lottery = 0;
 
+    const cache = readCookieCache();
+
     const mode = emails.length ? "账号密码登录" : "Cookie 登录";
     console.log(
         `【${SCRIPT_NAME}】：共 ${accounts.length} 个账号（${mode}），红包 ${opts.redpacket} 次，抽奖 ${opts.lottery} 次`
@@ -457,26 +551,50 @@ async function andnode() {
 
     for (let i = 0; i < accounts.length; i++) {
         const acc = accounts[i];
-        let tag = accounts.length > 1 ? `【账号 ${i + 1}/${accounts.length}】` : "";
-        if (acc.email) tag = accounts.length > 1 ? `【账号 ${i + 1}/${accounts.length} ${maskAccount(acc.email)}】` : `【${maskAccount(acc.email)}】`;
+        let tag = accounts.length > 1 ? `【账号 ${i + 1}/${accounts.length}】` : "【AndNode】";
+        if (acc.email) {
+            tag =
+                accounts.length > 1
+                    ? `【账号 ${i + 1}/${accounts.length} ${maskAccount(acc.email)}】`
+                    : `【${maskAccount(acc.email)}】`;
+        }
 
         try {
-            let cookie = acc.cookie;
+            let jar = null;
+            let login = null;
             if (acc.email) {
-                if (!acc.password) {
-                    console.log(`${tag}缺少密码，跳过`);
-                    success = false;
-                    continue;
+                const cached = cache[acc.email];
+                if (cached && cached.cookie) {
+                    const cachedJar = CookieJar.fromHeader(cached.cookie);
+                    const chk = await checkLogin(cachedJar);
+                    if (chk.ok) {
+                        jar = cachedJar;
+                        login = chk;
+                        console.log(`${tag}复用本地 Cookie（保存于 ${formatAge(cached.saved_at)}）`);
+                    } else {
+                        console.log(`${tag}本地 Cookie 已失效（${chk.reason}），重新登录`);
+                        dropCookie(cache, acc.email);
+                    }
                 }
-                const lr = await loginByEmail(acc.email, acc.password);
-                if (!lr.ok) {
-                    console.log(`${tag}登录失败：${lr.reason}`);
-                    success = false;
-                    continue;
+                if (!jar) {
+                    if (!acc.password) {
+                        console.log(`${tag}缺少密码且无可用 Cookie，跳过`);
+                        success = false;
+                        continue;
+                    }
+                    const lr = await loginByEmail(acc.email, acc.password);
+                    if (!lr.ok) {
+                        console.log(`${tag}登录失败：${lr.reason}`);
+                        success = false;
+                        continue;
+                    }
+                    jar = lr.jar;
                 }
-                cookie = lr.cookie;
+            } else {
+                jar = CookieJar.fromHeader(acc.cookie);
             }
-            const ok = await runAccount(cookie, tag, opts);
+            const ok = await runAccount(jar, tag, opts, login);
+            if (acc.email) storeCookie(cache, acc.email, jar);
             if (!ok) success = false;
         } catch (e) {
             console.log(`${tag}执行异常：${e.message}`);

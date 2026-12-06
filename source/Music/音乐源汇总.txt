@@ -1,0 +1,39 @@
+从链接导入音乐源汇总:
+
+长青 SVIP 音源: https://raw.githubusercontent.com/pdone/lx-music-source/main/changqing/latest.js
+
+非常刀: https://raw.githubusercontent.com/pdone/lx-music-source/main/feichangdao/latest.js
+
+fish_music: https://raw.githubusercontent.com/pdone/lx-music-source/main/fish/latest.js
+
+野花🌷: https://raw.githubusercontent.com/pdone/lx-music-source/main/flower/latest.js
+
+野草🌾: https://raw.githubusercontent.com/pdone/lx-music-source/main/grass/latest.js
+
+𝖧౿ᥣᥣ𝗈 Ԝ𝗈𝗋ᥣᑯ: https://raw.githubusercontent.com/pdone/lx-music-source/main/helloworld/latest.js
+
+幻音音源: https://raw.githubusercontent.com/pdone/lx-music-source/main/huanyin/latest.js
+
+Huibq_lxmusic 源: https://raw.githubusercontent.com/pdone/lx-music-source/main/huibq/latest.js
+
+HYWmusic_公益版: https://raw.githubusercontent.com/pdone/lx-music-source/main/hyw/latest.js
+
+ikun 音源: https://raw.githubusercontent.com/pdone/lx-music-source/main/ikun/latest.js
+
+杰翔聚合音源: https://raw.githubusercontent.com/pdone/lx-music-source/main/jiexiang/latest.js
+
+聚合 API 接口 (CF): https://raw.githubusercontent.com/pdone/lx-music-source/main/juhe/latest.js
+
+全豆要[聚合音源]: https://raw.githubusercontent.com/pdone/lx-music-source/main/qdy/latest.js
+
+轻量音源（四平台多源并行）: https://raw.githubusercontent.com/pdone/lx-music-source/main/qingliang/latest.js
+
+六音音源: https://raw.githubusercontent.com/pdone/lx-music-source/main/sixyin/latest.js
+
+溯音音源: https://raw.githubusercontent.com/pdone/lx-music-source/main/suyin/latest.js
+
+星海音乐源: https://raw.githubusercontent.com/pdone/lx-music-source/main/xinghai/latest.js
+
+星澜聚合音源 (StellarWave): https://raw.githubusercontent.com/pdone/lx-music-source/main/xinglan/latest.js
+
+lx-玉宁熙-Pro: https://raw.githubusercontent.com/pdone/lx-music-source/main/yuningxi/latest.js

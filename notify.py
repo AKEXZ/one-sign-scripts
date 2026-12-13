@@ -25,9 +25,10 @@ def _split(value):
 def build_message(script_name, success, extra=''):
     """生成统一的结果文本，供面板识别推送"""
     status = '成功' if success else '失败'
-    lines = [f'【{script_name}】{status}']
+    lines = []
     if extra:
         lines.append(f'详情：{extra}')
+    lines.append(f'【{script_name}】{status}')
     return '\n'.join(lines)
 
 

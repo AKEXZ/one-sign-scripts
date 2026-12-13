@@ -1,12 +1,14 @@
 /**
- * 抓包：奇瑞汽车 app → 我的 → 签到 → 抓包获取 Authorization 值（去掉 Bearer 前缀）
- * 变量：ONESIGN_CHERY_TOKEN（Authorization 值，多账号用 @ 或换行分隔）
+ * 抓包：奇瑞汽车 app → 我的 → 签到 → 获取 Authorization 和前端加密 key
+ * 变量：ONESIGN_CHERY_TOKEN（Authorization 值，多账号用 @、换行、# 或 & 分隔）
+ * 变量：ONESIGN_CHERY_AES_KEY（前端 JS 中 CryptoJS.enc.Base64.parse(...) 的 Base64 key）
  *
  * cron: 0 7 * * *
  * new Env('奇瑞汽车签到');
  */
 
 const axios = require("axios");
+const CryptoJS = require("crypto-js");
 const SCRIPT_NAME = "奇瑞汽车";
 const { notify_result } = require("./notify.js");
 const { getConfig } = (() => {
@@ -20,129 +22,216 @@ const { getConfig } = (() => {
                 const yaml = require("js-yaml");
                 const config = yaml.load(fs.readFileSync(configPath, "utf8"));
                 const keys = key.split(".");
-                let val = config;
-                for (const k of keys) {
-                    if (val && typeof val === "object") val = val[k];
+                let value = config;
+                for (const configKey of keys) {
+                    if (value && typeof value === "object") value = value[configKey];
                     else return undefined;
                 }
-                return val;
+                return value;
             }
-        } catch (e) {}
+        } catch (error) {}
         return undefined;
     }
     return { getConfig };
 })();
 
+function normalizeToken(value) {
+    return String(value || "").trim().replace(/^Bearer\s+/i, "");
+}
+
+function parseAesKey(value) {
+    const normalized = String(value || "")
+        .trim()
+        .replace(/\s/g, "")
+        .replace(/-/g, "+")
+        .replace(/_/g, "/");
+    if (!normalized) throw new Error("未配置 ONESIGN_CHERY_AES_KEY");
+    const padding = normalized.endsWith("=") ? "" : "=".repeat((4 - normalized.length % 4) % 4);
+    const key = CryptoJS.enc.Base64.parse(normalized + padding);
+    if (![16, 24, 32].includes(key.sigBytes)) {
+        throw new Error("ONESIGN_CHERY_AES_KEY 解码后必须为 16、24 或 32 字节");
+    }
+    return key;
+}
+
+function encryptPayload(value, aesKey) {
+    const iv = CryptoJS.lib.WordArray.random(16);
+    const encrypted = CryptoJS.AES.encrypt(value, aesKey, {
+        iv,
+        mode: CryptoJS.mode.CBC,
+        padding: CryptoJS.pad.Pkcs7,
+    });
+    const payload = CryptoJS.lib.WordArray.create();
+    payload.concat(iv);
+    payload.concat(encrypted.ciphertext);
+    return CryptoJS.enc.Base64.stringify(payload).replace(/\+/g, "-");
+}
+
+function buildEncryptedUrl(path, token, aesKey) {
+    const [baseUrl, existingQuery = ""] = path.split("?");
+    const query = [
+        existingQuery,
+        `access_token=${encodeURIComponent(token)}`,
+    ].filter(Boolean).join("&");
+    return `${baseUrl}?encryptParam=${encryptPayload(query, aesKey)}`;
+}
+
+function buildHeaders(token) {
+    return {
+        "Host": "mobile-consumer-sapp.chery.cn",
+        "Authorization": `Bearer ${token}`,
+        "Accept": "*/*",
+        "accept-language": "zh-CN,zh",
+        "User-Agent": "ios/1.0.0",
+        "Content-Type": "application/json",
+        "Origin": "https://hybrid-sapp.chery.cn",
+        "Referer": "https://hybrid-sapp.chery.cn/",
+        "encryptFlag": "true",
+    };
+}
+
 async function httpRequest(options) {
     try {
-        const response = await axios(options);
+        const response = await axios({ timeout: 60000, ...options });
         return { status: response.status, data: response.data };
-    } catch (e) {
-        if (e.response) {
-            return { status: e.response.status, data: e.response.data };
+    } catch (error) {
+        if (error.response) {
+            return { status: error.response.status, data: error.response.data };
         }
-        return { status: 0, data: null, error: e.message };
+        return { status: 0, data: null, error: error.message };
     }
+}
+
+function responseMessage(result) {
+    return result?.data?.message || result?.error || `HTTP ${result?.status || 0}`;
+}
+
+async function callApi({ method = "GET", path, token, aesKey, payload }) {
+    const options = {
+        method,
+        url: buildEncryptedUrl(path, token, aesKey),
+        headers: buildHeaders(token),
+    };
+    if (method !== "GET" && payload !== undefined) {
+        options.data = encryptPayload(JSON.stringify(payload), aesKey);
+    }
+    const result = await httpRequest(options);
+    if (result.status !== 200) {
+        throw new Error(responseMessage(result));
+    }
+    const body = result.data;
+    if (!body || typeof body !== "object" || !Object.prototype.hasOwnProperty.call(body, "status")) {
+        throw new Error("接口响应格式无效");
+    }
+    const apiStatus = Number(body.status);
+    if (![0, 200].includes(apiStatus)) {
+        throw new Error(body.message || `接口状态 ${body.status}`);
+    }
+    return body.data;
+}
+
+async function getDailyStatus(token, aesKey) {
+    return callApi({
+        path: "/web/task/record/sign-in/daily?taskCode=SignUp01",
+        token,
+        aesKey,
+    });
+}
+
+async function processAccount(token, aesKey, accountIndex) {
+    const before = await getDailyStatus(token, aesKey);
+    if (!before || typeof before.continualDays !== "number") {
+        throw new Error("签到状态响应无效");
+    }
+
+    if (before.todayCompleted) {
+        return `账号[${accountIndex}] 今日已签到，连续 ${before.continualDays} 天`;
+    }
+
+    await callApi({
+        method: "POST",
+        path: "/web/event/trigger",
+        token,
+        aesKey,
+        payload: { eventCode: "SJ10002" },
+    });
+    await new Promise(resolve => setTimeout(resolve, 1000));
+
+    const after = await getDailyStatus(token, aesKey);
+    if (!after?.todayCompleted || typeof after.continualDays !== "number") {
+        throw new Error("签到后状态未确认完成");
+    }
+    return `账号[${accountIndex}] 签到完成，连续 ${after.continualDays} 天`;
+}
+
+function isTruthy(value) {
+    return /^(1|true|yes|on)$/i.test(String(value || "").trim());
 }
 
 async function chery() {
     let success = true;
+    const details = [];
     console.log("【奇瑞汽车】：开始签到...");
 
-    // 随机延迟 1~30 分钟
-    const __delay = Math.floor(Math.random() * 1740) + 60;
-    console.log(`【奇瑞汽车】随机延迟 ${Math.round(__delay / 60)} 分钟`);
-    await new Promise(r => setTimeout(r, __delay * 1000));
+    const tokenConfig = getConfig("chery.token", "ONESIGN_CHERY_TOKEN");
+    const aesKeyConfig = getConfig("chery.aesKey", "ONESIGN_CHERY_AES_KEY")
+        || getConfig("chery.encryptKey", "ONESIGN_CHERY_ENCRYPT_KEY");
+    if (!tokenConfig) {
+        details.push("未配置 ONESIGN_CHERY_TOKEN");
+        await notify_result(SCRIPT_NAME, false, details.join("；"));
+        process.exit(1);
+    }
 
-    const token = getConfig("", "ONESIGN_CHERY_TOKEN");
-    if (!token) {
-        console.log("【奇瑞汽车】：未配置 ONESIGN_CHERY_TOKEN 变量");
-        success = false;
-    } else {
-        const tokens = token.split(/[@\n]/).filter(t => t.trim());
+    let aesKey;
+    try {
+        aesKey = parseAesKey(aesKeyConfig);
+    } catch (error) {
+        details.push(error.message);
+        await notify_result(SCRIPT_NAME, false, details.join("；"));
+        process.exit(1);
+    }
 
-        for (let i = 0; i < tokens.length; i++) {
-            const ck = tokens[i].trim();
-            const idx = i + 1;
-            console.log(`----- 账号[${idx}]开始执行 -----`);
+    const tokens = String(tokenConfig)
+        .split(/[@\r\n#&]+/)
+        .map(normalizeToken)
+        .filter(Boolean);
+    if (!tokens.length) {
+        details.push("ONESIGN_CHERY_TOKEN 中没有有效账号");
+        await notify_result(SCRIPT_NAME, false, details.join("；"));
+        process.exit(1);
+    }
 
-            const headers = {
-                "Host": "mobile-consumer-sapp.chery.cn",
-                "Authorization": "Bearer " + ck,
-                "accept-language": "zh-CN,zh",
-                "User-Agent": "Mozilla/5.0 (Linux; Android 10; MI 8 Lite Build/QKQ1.190910.002; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/81.0.4044.138 Mobile Safari/537.36 android/1.0.0",
-                "content-type": "application/json",
-                "Accept": "*/*",
-                "Origin": "https://hybrid-sapp.chery.cn",
-                "Referer": "https://hybrid-sapp.chery.cn/package-mine/pages/sign-in/sign-in",
-            };
+    const skipDelay = isTruthy(getConfig("chery.skipDelay", "ONESIGN_CHERY_SKIP_DELAY"));
+    if (!skipDelay) {
+        const delaySeconds = Math.floor(Math.random() * 1740) + 60;
+        console.log(`【奇瑞汽车】随机延迟 ${Math.ceil(delaySeconds / 60)} 分钟`);
+        await new Promise(resolve => setTimeout(resolve, delaySeconds * 1000));
+    }
 
-            try {
-                // 获取用户信息
-                let result = await httpRequest({
-                    url: `https://mobile-consumer-sapp.chery.cn/web/user/current/details?access_token=${ck}&terminal=3`,
-                    headers,
-                });
-                if (result.status === 200 && result.data) {
-                    console.log(`账号[${idx}] 昵称: ${result.data.displayName} 积分: ${result.data.pointAccount?.payableBalance || 0}`);
-                } else {
-                    console.log(`账号[${idx}] 获取用户信息失败: ${result.data?.message || ''}`);
-                    success = false;
-                    continue;
-                }
-
-                // 签到
-                result = await httpRequest({
-                    method: 'POST',
-                    url: `https://mobile-consumer-sapp.chery.cn/web/event/trigger?access_token=${ck}`,
-                    headers: { ...headers, "X-Requested-With": "com.digitalmall.chery" },
-                    data: { eventCode: "SJ10002" },
-                });
-                if (result.status === 200) {
-                    console.log(`账号[${idx}] 签到: ${result.data?.message || '成功'}`);
-                } else {
-                    console.log(`账号[${idx}] 签到失败: ${result.data?.message || ''}`);
-                    success = false;
-                }
-
-                // 获取文章列表
-                const articleResult = await httpRequest({
-                    url: `https://mobile-consumer-sapp.chery.cn/web/community/recommend/contents?pageNo=1&pageSize=10&access_token=${ck}&terminal=3`,
-                    headers,
-                });
-                if (articleResult.status === 200 && articleResult.data?.data?.data) {
-                    const articles = articleResult.data.data.data;
-                    if (articles.length > 0) {
-                        // 分享文章
-                        for (let j = 0; j < Math.min(2, articles.length); j++) {
-                            const articleId = articles[j].content.id;
-                            const shareResult = await httpRequest({
-                                method: 'POST',
-                                url: `https://mobile-consumer-sapp.chery.cn/web/community/contents/${articleId}/share?access_token=${ck}&terminal=3`,
-                                headers,
-                                data: { contentId: articleId },
-                            });
-                            if (shareResult.status === 200) {
-                                console.log(`账号[${idx}] 分享文章成功: ${shareResult.data?.message || ''}`);
-                            }
-                        }
-                    }
-                }
-            } catch (e) {
-                console.log(`账号[${idx}] 请求异常: ${e.message}`);
-                success = false;
-            }
-
-            await new Promise(r => setTimeout(r, 2000));
+    for (let index = 0; index < tokens.length; index++) {
+        const accountIndex = index + 1;
+        console.log(`----- 账号[${accountIndex}]开始执行 -----`);
+        try {
+            const detail = await processAccount(tokens[index], aesKey, accountIndex);
+            console.log(detail);
+            details.push(detail);
+        } catch (error) {
+            const detail = `账号[${accountIndex}] ${error.message}`;
+            console.log(detail);
+            details.push(detail);
+            success = false;
+        }
+        if (index < tokens.length - 1) {
+            await new Promise(resolve => setTimeout(resolve, 2000));
         }
     }
 
-    await notify_result(SCRIPT_NAME, success, success ? "签到完成" : "存在失败项，请查看日志");
-    if (!success) { process.exit(1); }
+    await notify_result(SCRIPT_NAME, success, details.join("；"));
+    if (!success) process.exit(1);
 }
 
-chery().catch(async err => {
-    console.log("未捕获错误:", err.message);
-    await notify_result(SCRIPT_NAME, false, `未捕获错误: ${err.message}`);
+chery().catch(async error => {
+    console.log("未捕获错误:", error.message);
+    await notify_result(SCRIPT_NAME, false, `未捕获错误: ${error.message}`);
     process.exit(1);
 });

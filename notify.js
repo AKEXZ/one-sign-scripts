@@ -14,8 +14,9 @@
 
 function buildMessage(scriptName, success, extra = "") {
     const status = success ? "成功" : "失败";
-    const lines = [`【${scriptName}】${status}`];
+    const lines = [];
     if (extra) lines.push(`详情：${extra}`);
+    lines.push(`【${scriptName}】${status}`);
     return lines.join("\n");
 }
 

@@ -497,7 +497,7 @@ async function runAccount(jar, tag, opts, login) {
             if (!body || body.status !== 200 || !body.data) {
                 const msg = pickMsg(r);
                 console.log(`${tag}抽奖结束：${msg}`);
-                if (/积分不足/.test(msg)) break;
+                if (/积分不足|次数|已用完/.test(msg)) break;
                 success = false;
                 break;
             }

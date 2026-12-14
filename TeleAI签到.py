@@ -168,6 +168,7 @@ class RUN:
             return True
 
         print(f"未知状态【{status}】，跳过")
+        success = False
         return False
 
 

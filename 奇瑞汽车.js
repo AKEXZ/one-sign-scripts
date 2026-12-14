@@ -10,6 +10,7 @@
 const axios = require("axios");
 const CryptoJS = require("crypto-js");
 const SCRIPT_NAME = "奇瑞汽车";
+const CHERY_API_BASE = "https://mobile-consumer-sapp.chery.cn";
 const { notify_result } = require("./notify.js");
 const { getConfig } = (() => {
     const fs = require("fs");
@@ -73,7 +74,7 @@ function buildEncryptedUrl(path, token, aesKey) {
         existingQuery,
         `access_token=${encodeURIComponent(token)}`,
     ].filter(Boolean).join("&");
-    return `${baseUrl}?encryptParam=${encryptPayload(query, aesKey)}`;
+    return `${CHERY_API_BASE}${baseUrl}?encryptParam=${encryptPayload(query, aesKey)}`;
 }
 
 function buildHeaders(token) {

@@ -41,14 +41,9 @@ function normalizeToken(value) {
 }
 
 function parseAesKey(value) {
-    const normalized = String(value || "")
-        .trim()
-        .replace(/\s/g, "")
-        .replace(/-/g, "+")
-        .replace(/_/g, "/");
+    const normalized = String(value || "").trim();
     if (!normalized) throw new Error("未配置 ONESIGN_CHERY_AES_KEY");
-    const padding = normalized.endsWith("=") ? "" : "=".repeat((4 - normalized.length % 4) % 4);
-    const key = CryptoJS.enc.Base64.parse(normalized + padding);
+    const key = CryptoJS.enc.Base64.parse(normalized);
     if (![16, 24, 32].includes(key.sigBytes)) {
         throw new Error("ONESIGN_CHERY_AES_KEY 解码后必须为 16、24 或 32 字节");
     }
@@ -70,10 +65,11 @@ function encryptPayload(value, aesKey) {
 
 function buildEncryptedUrl(path, token, aesKey) {
     const [baseUrl, existingQuery = ""] = path.split("?");
-    const query = [
+    const queryParts = [
         existingQuery,
-        `access_token=${encodeURIComponent(token)}`,
-    ].filter(Boolean).join("&");
+        `access_token=${token}`,
+    ].filter(Boolean);
+    const query = `${queryParts.join("&")}&`;
     return `${CHERY_API_BASE}${baseUrl}?encryptParam=${encryptPayload(query, aesKey)}`;
 }
 
@@ -112,13 +108,14 @@ async function callApi({ method = "GET", path, token, aesKey, payload }) {
         method,
         url: buildEncryptedUrl(path, token, aesKey),
         headers: buildHeaders(token),
+        transformRequest: [(data) => data],
     };
     if (method !== "GET" && payload !== undefined) {
         options.data = encryptPayload(JSON.stringify(payload), aesKey);
     }
     const result = await httpRequest(options);
     if (result.status !== 200) {
-        throw new Error(responseMessage(result));
+        throw new Error(`${method} ${path}: ${responseMessage(result)}`);
     }
     const body = result.data;
     if (!body || typeof body !== "object" || !Object.prototype.hasOwnProperty.call(body, "status")) {
@@ -126,7 +123,7 @@ async function callApi({ method = "GET", path, token, aesKey, payload }) {
     }
     const apiStatus = Number(body.status);
     if (![0, 200].includes(apiStatus)) {
-        throw new Error(body.message || `接口状态 ${body.status}`);
+        throw new Error(`${method} ${path}: ${body.message || `接口状态 ${body.status}`}`);
     }
     return body.data;
 }

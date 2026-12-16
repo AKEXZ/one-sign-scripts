@@ -1,7 +1,6 @@
 /*
-抓包：1. 请求 m.client.10010.com/clientMyPage/v1/api/aggregateFloorData → 请求体 JSON 和 Cookie
-      2. 任意 act.10010.com 的请求 → Request Headers → 完整 Cookie 值
-必填：ONESIGN_UNICOM_COOKIE（act.10010.com 的 Cookie，含 ecs_token/session 等）
+抓包：请求 m.client.10010.com/clientMyPage/v1/api/aggregateFloorData → Request Headers → Cookie
+必填：ONESIGN_UNICOM_COOKIE（完整 Cookie，含 ecs_token/t3_token 等）
 可选：ONESIGN_UNICOM_PHONE（手机号） / ONESIGN_UNICOM_DEVICEID / ONESIGN_UNICOM_APPID
 
 cron: 0 9 * * *
@@ -38,6 +37,8 @@ const phone = getConfig("unicom.phone", "ONESIGN_UNICOM_PHONE");
 const deviceId = getConfig("unicom.deviceId", "ONESIGN_UNICOM_DEVICEID");
 const appId = getConfig("unicom.appId", "ONESIGN_UNICOM_APPID");
 const sessionCookie = getConfig("unicom.cookie", "ONESIGN_UNICOM_COOKIE");
+const clientVersion = "iphone_c@13.0200";
+const deviceModel = "iPhone17,2";
 
 const { notify_result } = (() => {
     try {
@@ -48,9 +49,9 @@ const { notify_result } = (() => {
     }
 })();
 
-const nativeUa = "Dalvik/2.1.0 (Linux; U; Android 15; RMX5062 Build/UKQ1.231108.001);unicom{version:android@12.1500};ltst;";
+const nativeUa = "ChinaUnicom4.x/13.2 (com.chinaunicom.mobilebusiness; build:26; iOS 27.2.1) Alamofire/4.7.3 unicom{version:iphone_c@13.0200}";
 
-const webviewUa = "Mozilla/5.0 (Linux; Android 15; RMX5062 Build/UKQ1.231108.001; wv) AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/150.0.7871.181 Mobile Safari/537.36; unicom{version:android@12.1500,desmobile:0};devicetype{deviceBrand:realme,deviceModel:RMX5062};OSVersion/15;ltst;";
+const webviewUa = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko)  unicom{version:iphone_c@13.0200};ltst;OSVersion/27.2.1";
 
 const loginHeaders = {
     "User-Agent": nativeUa,
@@ -62,10 +63,37 @@ const signHeaders = {
     "Content-Type": "application/x-www-form-urlencoded",
     "Origin": "https://img.client.10010.com",
     "Referer": "https://img.client.10010.com/SigininApp/index.html?cdncachetime=2978647&channel=shouye&webViewNavIsHidden=webViewNavIsHidden",
-    "X-Requested-With": "com.sinovatech.unicom.ui",
+    "X-Requested-With": "com.chinaunicom.mobilebusiness",
 };
 
 let cookie = "";
+
+function getCookieValue(cookieHeader, name) {
+    const match = String(cookieHeader || "").match(new RegExp(`(?:^|;\\s*)${name}=([^;]*)`));
+    return match ? match[1] : "";
+}
+
+function mergeCookies(baseCookie, setCookieValues) {
+    const cookies = new Map();
+    String(baseCookie || "").split(";").forEach((item) => {
+        const pair = item.trim();
+        const separator = pair.indexOf("=");
+        if (separator > 0) cookies.set(pair.slice(0, separator), pair.slice(separator + 1));
+    });
+    (setCookieValues || []).forEach((item) => {
+        const pair = String(item).split(";")[0].trim();
+        const separator = pair.indexOf("=");
+        if (separator > 0) cookies.set(pair.slice(0, separator), pair.slice(separator + 1));
+    });
+    return [...cookies.entries()].map(([key, value]) => `${key}=${value}`).join("; ");
+}
+
+function getErrorMessage(err) {
+    if (err && err.response) {
+        return `HTTP ${err.response.status} ${JSON.stringify(err.response.data)}`;
+    }
+    return err && err.message ? err.message : "未知错误";
+}
 
 async function onlineLogin() {
     try {
@@ -76,26 +104,19 @@ async function onlineLogin() {
         const res = await axios.post(
             "https://m.client.10010.com/clientMyPage/v1/api/aggregateFloorData",
             {
-                clientVersion: "android@12.1500",
-                deviceModel: "RMX5062",
-                appUUID: "dcc88322808f4e1a9b5929f81511f411",
-                adCode: "410326",
+                deviceModel,
+                appUUID: deviceId || getCookieValue(sessionCookie, "devicedId") || getCookieValue(sessionCookie, "d_deviceCode"),
+                latitude: "",
+                longitude: "",
+                adCode: "",
                 materialInfo: [],
-                longitude: 112.473214,
-                latitude: 34.150805,
+                clientVersion,
             },
-            { headers }
+            { headers, timeout: 20000 }
         );
-        if (sessionCookie) {
-            cookie = sessionCookie;
-        }
+        cookie = sessionCookie || "";
         if (res.headers && res.headers["set-cookie"]) {
-            const newCookies = res.headers["set-cookie"].map((c) => c.split(";")[0]).join("; ");
-            if (cookie) {
-                cookie = cookie + "; " + newCookies;
-            } else {
-                cookie = newCookies;
-            }
+            cookie = mergeCookies(cookie, res.headers["set-cookie"]);
         }
         if (res.data && res.data.code === "0000") {
             console.log("登录成功");
@@ -104,7 +125,7 @@ async function onlineLogin() {
         console.log("登录失败: " + JSON.stringify(res.data));
         return false;
     } catch (err) {
-        console.log("登录接口请求失败");
+        console.log(`登录接口请求失败: ${getErrorMessage(err)}`);
         return false;
     }
 }
@@ -114,7 +135,7 @@ async function signboard() {
         const res = await axios.post(
             "https://act.10010.com/SigninApp/convert/signboard",
             "",
-            { headers: { ...signHeaders, Cookie: cookie } }
+            { headers: { ...signHeaders, Cookie: cookie }, timeout: 20000 }
         );
         if (res.data && res.data.status === "0000") {
             console.log("签到成功");
@@ -128,7 +149,7 @@ async function signboard() {
         console.log(`签到失败: ${msg}`);
         return false;
     } catch (err) {
-        console.log("签到接口请求失败");
+        console.log(`签到接口请求失败: ${getErrorMessage(err)}`);
         return false;
     }
 }
@@ -137,7 +158,7 @@ async function getIntegral() {
     try {
         const res = await axios.get(
             "https://activity.10010.com/sixPalaceGridTurntableLottery/signin/getIntegral",
-            { headers: { ...signHeaders, Cookie: cookie } }
+            { headers: { ...signHeaders, Cookie: cookie }, timeout: 20000 }
         );
         if (res.data && res.data.code === "0000" && res.data.data) {
             return res.data.data.integralTotal || "0";
@@ -152,7 +173,7 @@ async function getTaskList(type) {
     try {
         const res = await axios.get(
             `https://activity.10010.com/sixPalaceGridTurntableLottery/task/taskList?type=${type}`,
-            { headers: { ...signHeaders, Cookie: cookie } }
+            { headers: { ...signHeaders, Cookie: cookie }, timeout: 20000 }
         );
         if (res.data && res.data.code === "0000" && res.data.data && res.data.data.taskList) {
             return res.data.data.taskList;
@@ -169,7 +190,7 @@ async function completeTask(taskId) {
     try {
         const res = await axios.get(
             `https://activity.10010.com/sixPalaceGridTurntableLottery/task/completeTask?taskId=${taskId}&orderId=&systemCode=QDQD`,
-            { headers: { ...signHeaders, Cookie: cookie } }
+            { headers: { ...signHeaders, Cookie: cookie }, timeout: 20000 }
         );
         if (res.data && res.data.code === "0000") {
             return true;
@@ -186,7 +207,7 @@ async function getTaskReward(taskId) {
     try {
         const res = await axios.get(
             `https://activity.10010.com/sixPalaceGridTurntableLottery/task/getTaskReward?taskId=${taskId}`,
-            { headers: { ...signHeaders, Cookie: cookie } }
+            { headers: { ...signHeaders, Cookie: cookie }, timeout: 20000 }
         );
         if (res.data && res.data.code === "0000" && res.data.data) {
             const d = res.data.data;
@@ -258,10 +279,10 @@ async function unicom() {
     let success = true;
     console.log("【中国联通】：开始签到...");
 
-    // 随机延迟 1~30 分钟
-    const __delay = Math.floor(Math.random() * 1740) + 60;
-    console.log(`【中国联通】随机延迟 ${Math.round(__delay / 60)} 分钟`);
-    await new Promise(r => setTimeout(r, __delay * 1000));
+    // 随机延迟 1~30 分钟（本地验证时暂时注释）
+    // const __delay = Math.floor(Math.random() * 1740) + 60;
+    // console.log(`【中国联通】随机延迟 ${Math.round(__delay / 60)} 分钟`);
+    // await new Promise(r => setTimeout(r, __delay * 1000));
 
     if (!sessionCookie) {
         console.log("【中国联通】：未配置 ONESIGN_UNICOM_COOKIE");

@@ -10,7 +10,7 @@
      - action_status=completed：今日已领，结束
      - action_status=fixed：调用 checkTask?type=daily_login
   2. 请求头携带 X-Token / X-Timestamp(秒) / X-Nonce / X-OS-Type / X-App-Version 等
-  3. 签到后再查询一次刷新状态
+  3. 签到后再次查询，确认 action_status=completed 才算成功
 
 cron: 5 7 * * *
 new Env('TeleAI每日签到')
@@ -32,17 +32,19 @@ except ImportError:
         print("[通知] 未找到 notify.py，跳过推送")
         return 0
 
-# 随机延迟 1~30 分钟
+# 随机延迟 1~30 分钟；本地测试可设置 ONESIGN_TELEAI_SKIP_DELAY=1
 import random
-_delay = random.randint(60, 1800)
-print(f"【TeleAI】随机延迟 {_delay // 60} 分 {_delay % 60} 秒")
-time.sleep(_delay)
+if os.environ.get('ONESIGN_TELEAI_SKIP_DELAY', '').lower() not in {'1', 'true', 'yes'}:
+    _delay = random.randint(60, 1800)
+    print(f"【TeleAI】随机延迟 {_delay // 60} 分 {_delay % 60} 秒")
+    time.sleep(_delay)
 
 SCRIPT_NAME = "TeleAI"
 BASE_URL = "https://agent.teleai.com.cn"
 QUERY_PATH = "/superCowork/sapi/user/portal/companyStore/v3/checkDayTask?theme=light"
 DEFAULT_JUMP_URL = "/superCowork/sapi/user/portal/companyStore/checkTask?type=daily_login"
 DEVICE_ID = "01a1ec66-f709-7d89-8457-d4db9e1be5c5"
+APP_VERSION = "3.2.0-rc.1"
 success = True
 
 
@@ -54,16 +56,20 @@ class RUN:
         self.s.verify = False
         self.headers = {
             'Host': 'agent.teleai.com.cn',
-            'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.0.1 Safari/605.1.15',
+            'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.2 Safari/605.1.15',
             'Accept': '*/*',
             'Accept-Language': 'zh-CN,zh-Hans;q=0.9',
             'Content-Type': 'application/json',
             'X-Token': self.token,
             'X-OS-Type': 'web',
-            'X-App-Version': '3.1.0-rc.1',
+            'X-App-Version': APP_VERSION,
             'X-Channel-Id': '',
             'X-Runtime-Env': '',
             'X-SuperAgent-Device-Id': DEVICE_ID,
+            'Sec-Fetch-Site': 'same-origin',
+            'Sec-Fetch-Mode': 'cors',
+            'Sec-Fetch-Dest': 'empty',
+            'Priority': 'u=3, i',
             'Referer': 'https://agent.teleai.com.cn/teleagent',
             'Cookie': f'x-token={self.token}',
         }
@@ -76,7 +82,7 @@ class RUN:
 
     def do_request(self, url):
         try:
-            response = self.s.get(url, headers=self.auth_headers())
+            response = self.s.get(url, headers=self.auth_headers(), timeout=20)
             response.raise_for_status()
             return response.json()
         except Exception as e:
@@ -135,11 +141,7 @@ class RUN:
                 success = False
                 return False
             if response.get('code') == 200:
-                data = response.get('data')
-                if data:
-                    print("签到成功！发放100积分")
-                else:
-                    print("签到接口返回空数据（今日可能已签到过，不重复发积分）")
+                print("签到请求成功，奖励结果以任务状态为准")
                 return True
             msg = response.get('msg') or response.get('message') or str(response)
             print(f"签到失败: {msg}")
@@ -163,9 +165,14 @@ class RUN:
         if status == 'completed':
             return True
         if status == 'fixed':
-            self.do_sign(task['jump_url'])
-            self.query_task()
-            return True
+            if not self.do_sign(task['jump_url']):
+                return False
+            refreshed = self.query_task()
+            if refreshed and refreshed.get('action_status') == 'completed':
+                print("签到状态已刷新为 completed")
+                return True
+            print("签到请求已发送，但状态未刷新为 completed")
+            return False
 
         print(f"未知状态【{status}】，跳过")
         success = False

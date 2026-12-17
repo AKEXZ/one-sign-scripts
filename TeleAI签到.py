@@ -8,7 +8,7 @@
   1. GET checkDayTask?theme=light 拉取签到任务列表（data.activity_data）
      - 取 action_type=api 的签到任务
      - action_status=completed：今日已领，结束
-     - action_status=fixed：调用 checkTask?type=daily_login
+     - action_status=fixed / incomplete：调用 checkTask?type=daily_login
   2. 请求头携带 X-Token / X-Timestamp(秒) / X-Nonce / X-OS-Type / X-App-Version 等
   3. 签到后再次查询，确认 action_status=completed 才算成功
 
@@ -107,7 +107,7 @@ class RUN:
             jump_url = task.get('jump_url', '')
             if status == 'completed':
                 print("今日已签到，无需重复领取")
-            elif status == 'fixed':
+            elif status in {'fixed', 'incomplete'}:
                 print("今日未签到，可以领取")
             else:
                 print(f"任务状态未知: {status}")
@@ -164,7 +164,7 @@ class RUN:
         status = task.get('action_status', '')
         if status == 'completed':
             return True
-        if status == 'fixed':
+        if status in {'fixed', 'incomplete'}:
             if not self.do_sign(task['jump_url']):
                 return False
             refreshed = self.query_task()
